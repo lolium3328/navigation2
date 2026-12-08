@@ -205,7 +205,17 @@ void Optimizer::getParams()
   s.constraints = s.base_constraints;
 
   setMotionModel(motion_model_name);
-  parameters_handler_->addPostCallback([this]() {reset();});
+  parameters_handler_->addPostCallback(
+    [this]() {
+      // reset() restores the base constraints, so apply the active speed limit again.
+      // Its velocity limits cannot change while it is active (see kinematic_guard).
+      const double speed_limit = speed_limit_;
+      const bool percentage = speed_limit_percentage_;
+      reset();
+      if (speed_limit != nav2_costmap_2d::NO_SPEED_LIMIT) {
+        setSpeedLimit(speed_limit, percentage);
+      }
+    });
 
   double controller_frequency;
   getParentParam(controller_frequency, "controller_frequency", 0.0, ParameterType::Static);
@@ -246,6 +256,7 @@ void Optimizer::reset(bool reset_dynamic_speed_limits)
 
   if (reset_dynamic_speed_limits) {
     settings_.constraints = settings_.base_constraints;
+    speed_limit_ = nav2_costmap_2d::NO_SPEED_LIMIT;
   }
 
   costs_.setZero(settings_.batch_size);
@@ -780,6 +791,8 @@ void Optimizer::setSpeedLimit(double speed_limit, bool percentage)
       s.constraints.wz = s.base_constraints.wz * ratio;
     }
   }
+  speed_limit_ = speed_limit;
+  speed_limit_percentage_ = percentage;
   motion_model_->setConstraints(settings_.constraints, settings_.model_dt,
     settings_.model_delay_vx, settings_.model_delay_vy, settings_.model_delay_wz,
     settings_.clamp_raw_controls);

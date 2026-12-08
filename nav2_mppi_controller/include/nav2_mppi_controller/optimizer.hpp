@@ -26,6 +26,7 @@
 #include "rclcpp_lifecycle/lifecycle_node.hpp"
 
 #include "nav2_costmap_2d/costmap_2d_ros.hpp"
+#include "nav2_costmap_2d/costmap_filters/filter_values.hpp"
 #include "nav2_core/goal_checker.hpp"
 #include "nav2_core/controller_exceptions.hpp"
 #include "nav2_ros_common/tf_manager.hpp"
@@ -314,6 +315,10 @@ protected:
 
   models::OptimizerSettings settings_;
   size_t fallback_count_{0};
+
+  // Last speed limit applied, to restore it after a reset from a parameter update
+  double speed_limit_{nav2_costmap_2d::NO_SPEED_LIMIT};
+  bool speed_limit_percentage_{false};
 
   models::State state_;
   models::ControlSequence control_sequence_;

@@ -1123,6 +1123,51 @@ TEST(OptimizerTests, SpeedLimitDynamicParameterGuard)
   EXPECT_EQ(optimizer_tester.getBaseConstraints().vx_max, 1.0f);
 }
 
+TEST(OptimizerTests, SpeedLimitKeptOnOtherParameterUpdates)
+{
+  // Updating a parameter that is not a velocity limit must keep the active speed limit
+  auto node = std::make_shared<nav2::LifecycleNode>("my_node");
+  OptimizerTester optimizer_tester;
+  node->declare_parameter("controller_frequency", rclcpp::ParameterValue(30.0));
+  node->declare_parameter("mppic.batch_size", rclcpp::ParameterValue(1000));
+  node->declare_parameter("mppic.time_steps", rclcpp::ParameterValue(50));
+  node->declare_parameter("mppic.vx_max", rclcpp::ParameterValue(0.5));
+  node->declare_parameter("mppic.vx_min", rclcpp::ParameterValue(-0.35));
+  node->declare_parameter(
+    "mppic.diff_drive.plugin", rclcpp::ParameterValue("mppi::DiffDriveMotionModel"));
+  auto costmap_ros = std::make_shared<nav2_costmap_2d::Costmap2DROS>(
+    "dummy_costmap", "", true);
+  std::string name = "mppic";
+  ParametersHandler param_handler(node, name);
+  rclcpp_lifecycle::State lstate;
+  costmap_ros->on_configure(lstate);
+  auto tf_manager = nav2::create_transform_manager(node);
+  optimizer_tester.initialize(node, "mppic", costmap_ros, tf_manager, &param_handler);
+  param_handler.start();
+
+  const auto & c = optimizer_tester.getControlConstraints();
+  optimizer_tester.setSpeedLimit(50.0, true);
+  EXPECT_NEAR(c.vx_max, 0.25f, 1e-6);
+
+  EXPECT_TRUE(node->set_parameter(rclcpp::Parameter("mppic.temperature", 0.5)).successful);
+  EXPECT_TRUE(optimizer_tester.isSpeedLimitActiveWrapper());
+  EXPECT_NEAR(c.vx_max, 0.25f, 1e-6);
+  EXPECT_NEAR(c.vx_min, -0.175f, 1e-6);
+
+  // Other limits, such as accelerations, still update while the speed limit is active
+  EXPECT_TRUE(node->set_parameter(rclcpp::Parameter("mppic.ax_max", 2.0)).successful);
+  EXPECT_NEAR(c.ax_max, 2.0f, 1e-6);
+  EXPECT_NEAR(c.vx_max, 0.25f, 1e-6);
+
+  // Without a speed limit, updates use the base constraints
+  optimizer_tester.setSpeedLimit(nav2_costmap_2d::NO_SPEED_LIMIT, true);
+  EXPECT_TRUE(node->set_parameter(rclcpp::Parameter("mppic.temperature", 0.3)).successful);
+  EXPECT_FALSE(optimizer_tester.isSpeedLimitActiveWrapper());
+  EXPECT_NEAR(c.vx_max, 0.5f, 1e-6);
+  EXPECT_TRUE(node->set_parameter(rclcpp::Parameter("mppic.vx_max", 0.8)).successful);
+  EXPECT_NEAR(c.vx_max, 0.8f, 1e-6);
+}
+
 TEST(OptimizerTests, InterIterationConstraintsTests)
 {
   auto node = std::make_shared<nav2::LifecycleNode>("my_node");
