@@ -72,21 +72,22 @@ float ObstaclesCritic::findCircumscribedCost(
 {
   double result = -1.0;
   const double circum_radius = costmap->getLayeredCostmap()->getCircumscribedRadius();
-  if (static_cast<float>(circum_radius) == circumscribed_radius_) {
-    // early return if footprint size is unchanged
-    return circumscribed_cost_;
-  }
 
   // check if the costmap has an inflation layer
   const auto inflation_layer = nav2_costmap_2d::InflationLayerInterface::getInflationLayer(
     costmap,
     inflation_layer_name_);
   if (inflation_layer != nullptr) {
+    // Not cached: the inflation layer parameters can change at runtime
     const double resolution = costmap->getCostmap()->getResolution();
     result = inflation_layer->computeCost(circum_radius / resolution);
     inflation_scale_factor_ = static_cast<float>(inflation_layer->getCostScalingFactor());
     inflation_radius_ = static_cast<float>(inflation_layer->getInflationRadius());
   } else {
+    if (static_cast<float>(circum_radius) == circumscribed_radius_) {
+      // early return if footprint size is unchanged
+      return circumscribed_cost_;
+    }
     RCLCPP_WARN(
       logger_,
       "No inflation layer found in costmap configuration. "
@@ -123,10 +124,9 @@ void ObstaclesCritic::score(CriticData & data)
     return;
   }
 
-  if (consider_footprint_) {
-    // footprint may have changed since initialization if user has dynamic footprints
-    possible_collision_cost_ = findCircumscribedCost(costmap_ros_);
-  }
+  // footprint or inflation parameters may have changed since initialization. The inflation
+  // parameters are also used for the repulsive cost, so update them without footprint too
+  possible_collision_cost_ = findCircumscribedCost(costmap_ros_);
 
   // If near the goal, don't apply the preferential term since the goal is near obstacles
   bool near_goal = false;

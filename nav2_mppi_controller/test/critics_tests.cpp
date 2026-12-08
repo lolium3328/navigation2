@@ -34,6 +34,7 @@
 #include "nav2_mppi_controller/critics/prefer_forward_critic.hpp"
 #include "nav2_mppi_controller/critics/twirling_critic.hpp"
 #include "nav2_mppi_controller/critics/velocity_deadband_critic.hpp"
+#include "nav2_costmap_2d/inflation_layer.hpp"
 #include "utils_test.cpp"  // NOLINT
 
 // Tests the various critic plugin functions
@@ -612,6 +613,126 @@ TEST(CriticTests, CostCriticAlignedParams) {
   CostCritic critic;
   critic.on_configure(node, "mppi", "critic", costmap_ros, &param_handler);
   EXPECT_EQ(critic.getName(), "critic");
+}
+
+class ObstaclesCriticWrapper : public ObstaclesCritic
+{
+public:
+  float getInflationScaleFactor() {return inflation_scale_factor_;}
+};
+
+// The inflation layer only handles its dynamic parameters once activated
+void activateInflationLayer(std::shared_ptr<nav2_costmap_2d::Costmap2DROS> costmap_ros)
+{
+  for (auto & layer : *costmap_ros->getLayeredCostmap()->getPlugins()) {
+    if (std::dynamic_pointer_cast<nav2_costmap_2d::InflationLayer>(layer)) {
+      layer->activate();
+    }
+  }
+}
+
+TEST(CriticTests, CostCriticInflationParametersUpdate)
+{
+  // The cost above which the full footprint is checked must follow inflation updates
+  auto node = std::make_shared<nav2::LifecycleNode>("my_node");
+  auto costmap_ros = std::make_shared<nav2_costmap_2d::Costmap2DROS>(
+    "dummy_costmap", "", true);
+  costmap_ros->declare_parameter(
+    "footprint", rclcpp::ParameterValue("[[0.3, 0.2], [0.3, -0.2], [-0.3, -0.2], [-0.3, 0.2]]"));
+  costmap_ros->declare_parameter(
+    "inflation_layer.cost_scaling_factor", rclcpp::ParameterValue(3.0));
+  std::string name = "test";
+  ParametersHandler param_handler(node, name);
+  auto getParam = param_handler.getParamGetter("critic");
+  bool consider_footprint;
+  getParam(consider_footprint, "consider_footprint", true);
+  rclcpp_lifecycle::State lstate;
+  costmap_ros->on_configure(lstate);
+  activateInflationLayer(costmap_ros);
+
+  CostCritic critic;
+  critic.on_configure(node, "mppi", "critic", costmap_ros, &param_handler);
+
+  // Center cost of 100 is below the circumscribed cost with a scaling factor of 3 (~156),
+  // but above it with a scaling factor of 10 (~50). A footprint corner is in collision.
+  auto * costmap = costmap_ros->getCostmap();
+  for (unsigned int i = 0; i < costmap->getSizeInCellsX(); ++i) {
+    for (unsigned int j = 0; j < costmap->getSizeInCellsY(); ++j) {
+      costmap->setCost(i, j, nav2_costmap_2d::FREE_SPACE);
+    }
+  }
+  unsigned int mx, my;
+  ASSERT_TRUE(costmap->worldToMap(2.5, 2.5, mx, my));
+  costmap->setCost(mx, my, 100);
+  ASSERT_TRUE(costmap->worldToMap(2.8, 2.7, mx, my));
+  costmap->setCost(mx, my, nav2_costmap_2d::LETHAL_OBSTACLE);
+
+  models::State state;
+  state.local_path_length = 10.0f;
+  models::ControlSequence control_sequence;
+  models::Trajectories generated_trajectories;
+  generated_trajectories.reset(1, 10);
+  generated_trajectories.x.setConstant(2.5f);
+  generated_trajectories.y.setConstant(2.5f);
+  generated_trajectories.yaws.setConstant(0.0f);
+  models::Path path;
+  geometry_msgs::msg::Pose goal;
+  Eigen::ArrayXf costs = Eigen::ArrayXf::Zero(1);
+  float model_dt = 0.1;
+  CriticData data =
+  {state, generated_trajectories, path, goal, costs, model_dt,
+    false, nullptr, nullptr, std::nullopt, std::nullopt, {}};
+
+  critic.score(data);
+  EXPECT_FALSE(data.fail_flag);
+
+  ASSERT_TRUE(
+    costmap_ros->set_parameter(
+      rclcpp::Parameter("inflation_layer.cost_scaling_factor", 10.0)).successful);
+  costs.setZero();
+  critic.score(data);
+  EXPECT_TRUE(data.fail_flag);
+}
+
+TEST(CriticTests, ObstaclesCriticInflationParametersUpdate)
+{
+  // Inflation parameters used for the repulsive cost must follow inflation updates
+  auto node = std::make_shared<nav2::LifecycleNode>("my_node");
+  auto costmap_ros = std::make_shared<nav2_costmap_2d::Costmap2DROS>(
+    "dummy_costmap", "", true);
+  std::string name = "test";
+  ParametersHandler param_handler(node, name);
+  auto getParam = param_handler.getParamGetter("critic");
+  bool consider_footprint;
+  getParam(consider_footprint, "consider_footprint", false);
+  rclcpp_lifecycle::State lstate;
+  costmap_ros->on_configure(lstate);
+  activateInflationLayer(costmap_ros);
+
+  ObstaclesCriticWrapper critic;
+  critic.on_configure(node, "mppi", "critic", costmap_ros, &param_handler);
+  EXPECT_FLOAT_EQ(critic.getInflationScaleFactor(), 10.0f);
+
+  models::State state;
+  state.local_path_length = 10.0f;
+  models::ControlSequence control_sequence;
+  models::Trajectories generated_trajectories;
+  generated_trajectories.reset(1, 10);
+  generated_trajectories.x.setConstant(2.5f);
+  generated_trajectories.y.setConstant(2.5f);
+  models::Path path;
+  geometry_msgs::msg::Pose goal;
+  Eigen::ArrayXf costs = Eigen::ArrayXf::Zero(1);
+  float model_dt = 0.1;
+  CriticData data =
+  {state, generated_trajectories, path, goal, costs, model_dt,
+    false, nullptr, nullptr, std::nullopt, std::nullopt, {}};
+
+  ASSERT_TRUE(
+    costmap_ros->set_parameter(
+      rclcpp::Parameter("inflation_layer.cost_scaling_factor", 3.0)).successful);
+  critic.score(data);
+  EXPECT_FLOAT_EQ(critic.getInflationScaleFactor(), 3.0f);
 }
 
 TEST(CriticTests, GoalAngleCritic)

@@ -91,16 +91,13 @@ float CostCritic::findCircumscribedCost(
 {
   double result = -1.0;
   const double circum_radius = costmap->getLayeredCostmap()->getCircumscribedRadius();
-  if (static_cast<float>(circum_radius) == circumscribed_radius_) {
-    // early return if footprint size is unchanged
-    return circumscribed_cost_;
-  }
 
   // check if the costmap has an inflation layer
   const auto inflation_layer = nav2_costmap_2d::InflationLayerInterface::getInflationLayer(
     costmap,
     inflation_layer_name_);
   if (inflation_layer != nullptr) {
+    // Not cached: the inflation layer parameters can change at runtime
     const double resolution = costmap->getCostmap()->getResolution();
     double inflation_radius = inflation_layer->getInflationRadius();
     if (inflation_radius < circum_radius) {
@@ -117,6 +114,10 @@ float CostCritic::findCircumscribedCost(
     }
     result = inflation_layer->computeCost(circum_radius / resolution);
   } else {
+    if (static_cast<float>(circum_radius) == circumscribed_radius_) {
+      // early return if footprint size is unchanged
+      return circumscribed_cost_;
+    }
     RCLCPP_WARN(
       logger_,
       "No inflation layer found in costmap configuration. "
@@ -175,7 +176,7 @@ void CostCritic::score(CriticData & data)
 
   nav2_costmap_2d::Footprint footprint = costmap_ros_->getRobotFootprint();
   if (consider_footprint_) {
-    // footprint may have changed since initialization if user has dynamic footprints
+    // footprint or inflation parameters may have changed since initialization
     possible_collision_cost_ = findCircumscribedCost(costmap_ros_);
   }
 
